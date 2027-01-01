@@ -15,11 +15,11 @@ BOOK_MANAGE_URL = "https://fanqienovel.com/main/writer/book-manage"
 
 class Api:
     def __init__(self):
-        self.window = None
+        self._window = None
         self.config = self.load_config()
 
     def set_window(self, window):
-        self.window = window
+        self._window = window
 
     def load_config(self):
         default_config = {}
@@ -41,11 +41,11 @@ class Api:
         return self.config
 
     def choose_dir(self, key='archive_dir'):
-        if not self.window: return None
+        if not self._window: return None
         dialog_type = getattr(webview, 'FileDialog', None)
         open_flag = dialog_type.FOLDER if dialog_type else webview.FOLDER_DIALOG
         try:
-            result = self.window.create_file_dialog(open_flag)
+            result = self._window.create_file_dialog(open_flag)
             if isinstance(result, tuple) or isinstance(result, list):
                 if result and result[0]:
                     self.config[key] = result[0]
@@ -56,18 +56,18 @@ class Api:
         return None
 
     def log(self, msg, color="text-gray-300"):
-        if self.window:
+        if self._window:
             safe_msg = msg.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
             # Run evaluate_js in the UI thread context avoiding blocking
             try:
-                self.window.evaluate_js(f'window.appendLog("{safe_msg}", "{color}");')
+                self._window.evaluate_js(f'window.appendLog("{safe_msg}", "{color}");')
             except Exception as e:
                 print("GUI Eval Error:", e)
 
     def _update_progress(self, current, total):
-        if self.window:
+        if self._window:
             try:
-                self.window.evaluate_js(f"window.updateProgress({current}, {total});")
+                self._window.evaluate_js(f"window.updateProgress({current}, {total});")
             except Exception:
                 pass
 
@@ -189,7 +189,7 @@ class Api:
                     # 阻塞直到用户在弹窗点击确定 (调用前端 js await 函数不需要我们管，由于是后台线程直接等待 js 执行完毕不好弄，用 python 原生锁或者继续依赖前端触发即可)
                     # wait, in eel/webview, evaluate_js does not return a blocking JS promise result natively unless we use call/callbacks.
                     # Instead, we just show dialog to the user via PyWebView dialog
-                    result = self.window.create_confirmation_dialog('登录确认', '请在浏览器弹出窗口中完成登录操作。\n确认您已经看到作家后台主界面后，点击【确定】以保存状态！\n点击【取消】则放弃保存。')
+                    result = self._window.create_confirmation_dialog('登录确认', '请在浏览器弹出窗口中完成登录操作。\n确认您已经看到作家后台主界面后，点击【确定】以保存状态！\n点击【取消】则放弃保存。')
                     
                     if result:
                         context.storage_state(path=STATE_FILE)
@@ -476,7 +476,7 @@ class Api:
                                         else:
                                             self.log(f"  [⚠️系统警报] 全局检索不到【{volume_name}】，需人工干预操作。", "text-red-400 font-bold")
                                             # Using window confirm dialog
-                                            result = self.window.create_confirmation_dialog('需要人工辅助', f'请在浏览器中手动选中目标分卷【{volume_name}】，并点击确定！\n\n点击【确定】继续脚本运行；点击【取消】直接跳过该章节。')
+                                            result = self._window.create_confirmation_dialog('需要人工辅助', f'请在浏览器中手动选中目标分卷【{volume_name}】，并点击确定！\n\n点击【确定】继续脚本运行；点击【取消】直接跳过该章节。')
                                             if not result:
                                                 continue # skip this chapter
                                 except: pass
@@ -516,40 +516,55 @@ class Api:
                                 
                                 # Publish
                             self.log(" -> 发射程序部署完毕，开始点击极光确认按钮...")
-                            next_btn = editor_page.get_by_text("下一步", exact=True).last
+                            editor_page.wait_for_timeout(1500)
+                            next_btn = editor_page.get_by_role("button", name="下一步").last
+                            if not next_btn.is_visible():
+                                next_btn = editor_page.get_by_text("下一步", exact=True).last
                             if next_btn.is_visible():
                                 next_btn.click(force=True)
                                 editor_page.wait_for_timeout(2000)
                                 
                                 publish_success = False
-                                for attempt in range(15):  # 尝试总时长大约15秒
-                                    # 尝试点击AI选项
+                                for attempt in range(25):  # 尝试总时长大约25秒
+                                    # 1. 先检查并点击【发布设置】弹窗里的 AI 声明与最终确认按钮
                                     try:
-                                        ai_no_label = editor_page.get_by_text("否", exact=True).first
+                                        ai_no_label = editor_page.get_by_text("否", exact=True).last
                                         if ai_no_label.is_visible():
                                             ai_no_label.click(force=True)
+                                            editor_page.wait_for_timeout(400)
                                     except: pass
                                     
-                                    # 尝试点击最终确认发布
                                     try:
-                                        publish_btn = editor_page.get_by_role("button", name="确认发布").first
-                                        if not publish_btn.is_visible():
-                                            publish_btn = editor_page.get_by_text("确认发布", exact=True).first
-                                            
-                                        if publish_btn.is_visible() and publish_btn.is_enabled():
-                                            publish_btn.click(force=True)
-                                            self.log(f"  [🎇 完美收官] '第{chapter_num}章 {chapter_title}' 已被发送往星辰大海！", "text-green-400 font-bold")
-                                            publish_success = True
-                                            success_count += 1
-                                            self._update_progress(success_count, total_target)
-                                            break
+                                        final_btn = None
+                                        final_btn_name = ""
+                                        for final_text in ["确认提交", "确认发布"]:
+                                            cand = editor_page.get_by_role("button", name=final_text).last
+                                            if not cand.is_visible():
+                                                cand = editor_page.get_by_text(final_text, exact=True).last
+                                            if cand.is_visible() and cand.is_enabled():
+                                                final_btn = cand
+                                                final_btn_name = final_text
+                                                break
+                                        if final_btn is not None:
+                                            final_btn.click(force=True)
+                                            editor_page.wait_for_timeout(1500)
+                                            still_open = False
+                                            try:
+                                                still_open = final_btn.is_visible()
+                                            except:
+                                                still_open = False
+                                            if not still_open:
+                                                self.log(f"  [🎇 完美收官] '第{chapter_num}章 {chapter_title}' 已通过【{final_btn_name}】发送成功！", "text-green-400 font-bold")
+                                                publish_success = True
+                                                success_count += 1
+                                                self._update_progress(success_count, total_target)
+                                                break
                                     except: pass
                                     
-                                    # 尝试处理拦截弹窗 (由于AI提示、错别字、敏感词等风险提示)
+                                    # 2. 尝试处理中间拦截弹窗 (错别字提示、内容检测方式、风险提示等)
                                     handled_popup = False
-                                    for popup_btn_text in ["提交", "继续发布", "我知道了", "确认", "确定"]:
+                                    for popup_btn_text in ["仅基础检测", "提交", "继续发布", "继续提交", "忽略并继续", "我知道了", "确认", "确定"]:
                                         try:
-                                            # 使用 get_by_role 优先匹配真正的按钮
                                             p_btn = editor_page.get_by_role("button", name=popup_btn_text).last
                                             if not p_btn.is_visible():
                                                 p_btn = editor_page.get_by_text(popup_btn_text, exact=True).last
@@ -557,19 +572,32 @@ class Api:
                                             if p_btn.is_visible() and p_btn.is_enabled():
                                                 p_btn.click(force=True)
                                                 self.log(f" -> 已自动点击弹窗的【{popup_btn_text}】继续推进", "text-gray-400")
-                                                editor_page.wait_for_timeout(1000)
+                                                editor_page.wait_for_timeout(1800)
                                                 handled_popup = True
                                                 break
                                         except: pass
                                         
                                     if handled_popup:
                                         continue  # 刚点击了弹窗，立刻进行下一轮检查
+
+                                    # 3. 若多次未出现任何弹窗且“下一步”仍在，补点一次“下一步”
+                                    if attempt in (3, 7):
+                                        try:
+                                            nb = editor_page.get_by_role("button", name="下一步").last
+                                            if not nb.is_visible():
+                                                nb = editor_page.get_by_text("下一步", exact=True).last
+                                            if nb.is_visible() and nb.is_enabled():
+                                                nb.click(force=True)
+                                                self.log(" -> 未检测到弹窗，已重新点击【下一步】", "text-gray-400")
+                                                editor_page.wait_for_timeout(1500)
+                                                continue
+                                        except: pass
                                         
                                     editor_page.wait_for_timeout(1000)
                                     
                                 if not publish_success:
-                                    self.log(f"  [系统宕机] 找不到确认发布极光按钮！请求干预！", "text-red-500 font-bold")
-                                    result = self.window.create_confirmation_dialog('需要人工辅助', f'未匹配到最后一步的“确认发布”！\n\n请在浏览器中手动点击确认发布完毕后，点击【确定】继续。')
+                                    self.log(f"  [系统宕机] 找不到确认发布/提交按钮！请求干预！", "text-red-500 font-bold")
+                                    result = self._window.create_confirmation_dialog('需要人工辅助', f'未匹配到最后一步的“确认提交/确认发布”！\n\n请在浏览器中手动点击确认提交完毕后，点击【确定】继续。')
                                     if result:
                                         success_count += 1
                                         self._update_progress(success_count, total_target)
@@ -594,7 +622,7 @@ class Api:
                                 
                         except Exception as e:
                             self.log(f"!!! 处理 '第{chapter_num}章' 时发生毁灭性崩溃: {e}", "text-red-600 font-bold")
-                            result = self.window.create_confirmation_dialog('剧烈异常', f'发生代码级中断: {e}\n是否继续发射下一章？')
+                            result = self._window.create_confirmation_dialog('剧烈异常', f'发生代码级中断: {e}\n是否继续发射下一章？')
                             if not result:
                                 break
                             
